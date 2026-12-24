@@ -1,0 +1,53 @@
+name: Controle voor samenvoegen
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: profiel-documentatie
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Controleer de voorgestelde wijziging
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --check HEAD^1 HEAD --
+          test -s README.md
+          python3 - <<'PYTHON'
+          import json, pathlib, re, subprocess, sys
+          from urllib.parse import unquote, urlsplit
+
+          def git(*args):
+              return subprocess.check_output(['git', *args]).decode()
+
+          errors = []
+          for name in git('diff','--diff-filter=ACMRT','--name-only','-z','HEAD^1','HEAD').split('\0'):
+              path = pathlib.Path(name)
+              if path.is_symlink():
+                  continue
+              if name.endswith('.json'):
+                  json.loads(path.read_text())
+              if not name.endswith('.md'):
+                  continue
+              if not path.read_text().strip():
+                  errors.append(f'{name} is leeg')
+              for line in git('diff','-U0','HEAD^1','HEAD','--',name).splitlines():
+                  if not line.startswith('+') or line.startswith('+++'):
+                      continue
+                  for href in re.findall(r'\]\(([^\s)]+)\)',re.sub(r'`[^`]*`','',line)):
+                      url = urlsplit(href)
+                      if url.scheme or url.netloc or not url.path:
+                          continue
+                      target = (path.parent / unquote(url.path)).resolve()
+                      if not target.is_relative_to(pathlib.Path.cwd()) or not target.exists():
+                          errors.append(f'{name}: ontbrekende verwijzing {href}')
+          if errors:
+              sys.exit('\n'.join(errors))
+          PYTHON
